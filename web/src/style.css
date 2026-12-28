@@ -82,5 +82,7 @@ footer { text-align:center; color:#8a8479; font-size:11px; letter-spacing:.08em;
 .thermal-controls output { color:#d84335; }
 #thermal-dot { width:10px; height:10px; flex:none; border-radius:50%; background:#aaa297; box-shadow:0 0 0 5px rgba(170,162,151,.15); }
 #thermal-status { min-height:40px; margin:0; color:#5e5a52; font-size:13px; line-height:1.5; }
+.thermal-log-actions { display:flex; justify-content:flex-end; padding:8px 0; }
+#thermal-log { max-height:260px; margin:0; padding:10px; overflow:auto; background:#201e1a; color:#ddd6ca; font:11px/1.55 ui-monospace,monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
 @media (max-width: 760px) { #app { width:min(100% - 24px, 580px); padding-top:30px; }.workspace { grid-template-columns:1fr; }.preview-wrap { min-height:390px; padding:28px; }.controls { border-left:0; border-top:1px solid #d9d2c5; }canvas { max-height:360px; } }
 @media (max-width: 760px) { .thermal-panel { grid-template-columns:1fr; }.thermal-preview { min-height:360px; }.thermal-controls { border-left:0; border-top:1px solid #d9d2c5; padding:22px; } }
