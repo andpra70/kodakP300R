@@ -34,6 +34,19 @@ La Web Bluetooth API non viene usata perché supporta BLE/GATT. Chrome espone
 invece SPP/RFCOMM tramite Web Serial. Il browser richiede sempre un gesto e una
 scelta esplicita dell'utente; il sito non può effettuare pairing silenzioso.
 
+## Stampanti termiche
+
+La scheda **Termiche** stampa immagini raster in bianco e nero con ESC/POS su
+BLE (GATT), USB (WebUSB) o USB/seriale (Web Serial). Sono disponibili carta da
+58/80 mm, adattamento o riempimento, soglia e dithering Floyd–Steinberg,
+Atkinson o soglia semplice. Per BLE si può scegliere il protocollo mini
+tascabile (Fun Print/iPrint/MX/GB) o ESC/POS generico e regolare intensità
+termica 1–5 e ordine bit LSB-first. Le stampanti BLE Cat Printer/Fun Print
+vengono riconosciute e usano il loro protocollo bitmap; le altre stampanti devono
+esporre ESC/POS sul servizio BLE selezionato. Selezione e permessi avvengono
+sempre nel browser. WebUSB e Web Bluetooth richiedono Chrome/Edge/Brave e
+localhost o HTTPS.
+
 ## Docker e pubblicazione
 
 L'immagine serve la build Vite con Nginx non privilegiato sulla porta `8080`.

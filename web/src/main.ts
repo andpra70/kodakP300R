@@ -2,10 +2,12 @@ import "./style.css";
 import { applyAutoWhiteBalance, applyColorAdjustments, encodeJpeg, loadBitmap, renderImage, type CropTransform } from "./image";
 import { profiles, type ModelName } from "./models";
 import { print, type PrintPass } from "./ppvp";
+import { encodeEscPosRaster, renderThermal, ThermalPrinter, type DitherMode, type ThermalTransport } from "./thermal";
 
 document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
   <header><span class="eyebrow">KODAK · PPVP</span><h1>K Print</h1><p>Stampa diretta Bluetooth dalla tua scrivania.</p></header>
-  <section class="workspace">
+  <nav class="tabs" aria-label="Modalità di stampa"><button type="button" class="tab active" data-tab="kodak">Kodak</button><button type="button" class="tab" data-tab="thermal">Termiche</button></nav>
+  <section id="kodak-panel" class="workspace tab-panel">
     <div id="drop-zone" class="preview-wrap">
       <canvas id="preview" aria-label="Anteprima di stampa"></canvas>
       <div id="empty" class="empty"><span>+</span><strong>Scegli o trascina una fotografia</strong><small>JPEG, PNG o WebP</small></div>
@@ -37,6 +39,31 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
       </div>
       <p id="status" role="status">Associa prima la Kodak nelle impostazioni Bluetooth del computer.</p>
       <details><summary>Log protocollo</summary><pre id="log"></pre></details>
+    </div>
+  </section>
+  <section id="thermal-panel" class="thermal-panel tab-panel" hidden>
+    <div class="thermal-preview"><div class="thermal-paper"><canvas id="thermal-preview" aria-label="Anteprima termica in bianco e nero"></canvas></div><p id="thermal-size">Carica un’immagine per vedere l’anteprima.</p></div>
+    <div class="thermal-controls">
+      <label class="upload">Carica immagine<input id="thermal-file" type="file" accept="image/jpeg,image/png,image/webp" /></label>
+      <label>Trasporto<select id="thermal-transport"><option value="webbluetooth">Bluetooth BLE · ESC/POS</option><option value="webusb">USB · WebUSB</option><option value="webserial">USB / seriale · Web Serial</option></select></label>
+      <label id="thermal-ble-protocol-row">Protocollo Bluetooth<select id="thermal-ble-protocol"><option value="cat-printer">Mini tascabili · Fun Print / iPrint / MX / GB</option><option value="escpos">ESC/POS BLE generico</option></select></label>
+      <div id="thermal-ble-settings" class="thermal-ble-settings">
+        <label>Intensità termica BLE <output id="thermal-energy-value">3/5</output><input id="thermal-energy" type="range" min="1" max="5" value="3" /></label>
+        <label class="switch thermal-lsb"><input id="thermal-lsb" type="checkbox" checked /><span></span><div><strong>Ordine bit LSB-first</strong><small>Standard GuKKK/MX</small></div></label>
+      </div>
+      <label>Larghezza carta<select id="thermal-width"><option value="384">58 mm · 384 px</option><option value="576">80 mm · 576 px</option></select></label>
+      <label>Render BN<select id="thermal-dither"><option value="floyd-steinberg">Floyd–Steinberg</option><option value="atkinson">Atkinson</option><option value="threshold">Soglia semplice</option></select></label>
+      <label class="switch"><input id="thermal-fit" type="checkbox" checked /><span></span><div><strong>Adatta immagine</strong><small>Disattiva per riempire la carta; tieni Shift e trascina per spostare</small></div></label>
+      <label>Luminosità <output id="thermal-brightness-value">100%</output><input id="thermal-brightness" type="range" min="50" max="150" value="100" /></label>
+      <label>Contrasto <output id="thermal-contrast-value">100%</output><input id="thermal-contrast" type="range" min="50" max="150" value="100" /></label>
+      <label>Soglia nero <output id="thermal-threshold-value">175</output><input id="thermal-threshold" type="range" min="64" max="224" value="175" /></label>
+      <label>Densità ESC/POS<select id="thermal-density"><option value="0">Normale</option><option value="1">Doppia larghezza</option><option value="2">Doppia altezza</option><option value="3">Doppia</option></select></label>
+      <label class="switch"><input id="thermal-cut" type="checkbox" checked /><span></span><div><strong>Taglia carta</strong><small>Invia il comando taglio dopo l’immagine</small></div></label>
+      <div class="connection"><span id="thermal-dot"></span><div><strong id="thermal-connection-label">Stampante non collegata</strong><small id="thermal-device-note">Web Bluetooth, WebUSB o Web Serial</small></div></div>
+      <button id="thermal-connect" class="secondary" type="button">Collega stampante</button>
+      <button id="thermal-print" class="primary" type="button" disabled>Stampa immagine</button>
+      <p id="thermal-status" role="status">Seleziona un’immagine e collega la stampante termica.</p>
+      <details><summary>Log stampa termica</summary><pre id="thermal-log"></pre></details>
     </div>
   </section>
   <footer>Bluetooth Classic SPP · elaborazione locale · nessun upload</footer>`;
@@ -76,6 +103,141 @@ let bitmap: ImageBitmap | undefined;
 let transform: CropTransform = { zoom: 1, offsetX: 0, offsetY: 0 };
 let dragStart: { x: number; y: number; offsetX: number; offsetY: number } | undefined;
 let encodeTimer: number | undefined;
+const thermalCanvas = document.querySelector<HTMLCanvasElement>("#thermal-preview")!;
+const thermalDropZone = document.querySelector<HTMLDivElement>(".thermal-preview")!;
+const thermalPrinter = new ThermalPrinter();
+const thermalTransport = document.querySelector<HTMLSelectElement>("#thermal-transport")!;
+const thermalBleProtocol = document.querySelector<HTMLSelectElement>("#thermal-ble-protocol")!;
+const thermalEnergy = document.querySelector<HTMLInputElement>("#thermal-energy")!;
+const thermalEnergyValue = document.querySelector<HTMLOutputElement>("#thermal-energy-value")!;
+const thermalLsb = document.querySelector<HTMLInputElement>("#thermal-lsb")!;
+const thermalWidth = document.querySelector<HTMLSelectElement>("#thermal-width")!;
+const thermalDither = document.querySelector<HTMLSelectElement>("#thermal-dither")!;
+const thermalFit = document.querySelector<HTMLInputElement>("#thermal-fit")!;
+const thermalBrightness = document.querySelector<HTMLInputElement>("#thermal-brightness")!;
+const thermalBrightnessValue = document.querySelector<HTMLOutputElement>("#thermal-brightness-value")!;
+const thermalContrast = document.querySelector<HTMLInputElement>("#thermal-contrast")!;
+const thermalContrastValue = document.querySelector<HTMLOutputElement>("#thermal-contrast-value")!;
+const thermalThreshold = document.querySelector<HTMLInputElement>("#thermal-threshold")!;
+const thermalThresholdValue = document.querySelector<HTMLOutputElement>("#thermal-threshold-value")!;
+const thermalDensity = document.querySelector<HTMLSelectElement>("#thermal-density")!;
+const thermalCut = document.querySelector<HTMLInputElement>("#thermal-cut")!;
+const thermalConnect = document.querySelector<HTMLButtonElement>("#thermal-connect")!;
+const thermalPrint = document.querySelector<HTMLButtonElement>("#thermal-print")!;
+const thermalStatus = document.querySelector<HTMLParagraphElement>("#thermal-status")!;
+const thermalLog = document.querySelector<HTMLPreElement>("#thermal-log")!;
+const thermalSize = document.querySelector<HTMLParagraphElement>("#thermal-size")!;
+let thermalPan = { x: 0, y: 0 };
+let thermalPanDrag: { pointerId: number; x: number; y: number; panX: number; panY: number } | undefined;
+
+const savedThermalSettings = (() => {
+  try { return JSON.parse(localStorage.getItem("kodak2_thermal_printer_cfg_v1") || "{}"); } catch { return {}; }
+})();
+if (savedThermalSettings.protocol === "escpos") thermalBleProtocol.value = "escpos";
+if ([1,2,3,4,5].includes(savedThermalSettings.energy)) thermalEnergy.value = String(savedThermalSettings.energy);
+if (typeof savedThermalSettings.lsbFirst === "boolean") thermalLsb.checked = savedThermalSettings.lsbFirst;
+thermalEnergyValue.value = `${thermalEnergy.value}/5`;
+function saveThermalSettings() {
+  localStorage.setItem("kodak2_thermal_printer_cfg_v1", JSON.stringify({ protocol: thermalBleProtocol.value, energy: Number(thermalEnergy.value), lsbFirst: thermalLsb.checked }));
+}
+thermalTransport.addEventListener("change", () => {
+  const isBle = thermalTransport.value === "webbluetooth";
+  document.querySelector<HTMLElement>("#thermal-ble-protocol-row")!.hidden = !isBle;
+  document.querySelector<HTMLElement>("#thermal-ble-settings")!.hidden = !isBle;
+});
+thermalTransport.dispatchEvent(new Event("change"));
+thermalBleProtocol.addEventListener("change", saveThermalSettings);
+thermalEnergy.addEventListener("input", () => { thermalEnergyValue.value = `${thermalEnergy.value}/5`; saveThermalSettings(); });
+thermalLsb.addEventListener("change", saveThermalSettings);
+
+document.querySelectorAll<HTMLButtonElement>(".tab").forEach((tab) => tab.addEventListener("click", () => {
+  const thermal = tab.dataset.tab === "thermal";
+  document.querySelectorAll<HTMLButtonElement>(".tab").forEach((item) => item.classList.toggle("active", item === tab));
+  document.querySelector("#kodak-panel")!.toggleAttribute("hidden", thermal);
+  document.querySelector("#thermal-panel")!.toggleAttribute("hidden", !thermal);
+}));
+function renderThermalPreview() {
+  if (!bitmap) return;
+  const width = Number(thermalWidth.value) as 384 | 576;
+  renderThermal(bitmap, thermalCanvas, width, thermalFit.checked, thermalDither.value as DitherMode, Number(thermalThreshold.value), {
+    brightness: Number(thermalBrightness.value) / 100,
+    contrast: Number(thermalContrast.value) / 100,
+    panX: thermalPan.x,
+    panY: thermalPan.y,
+  });
+  thermalSize.textContent = `${thermalCanvas.width} × ${thermalCanvas.height} px · BN · ${thermalDither.options[thermalDither.selectedIndex].text}`;
+  thermalPrint.disabled = !thermalPrinter.connected || busy;
+}
+function thermalMessage(message: string, error = false) { thermalStatus.textContent = message; thermalStatus.classList.toggle("error", error); }
+function thermalLogLine(message: string) { thermalLog.textContent += `${new Date().toLocaleTimeString()} ${message}\n`; thermalLog.scrollTop = thermalLog.scrollHeight; }
+for (const input of [thermalWidth, thermalDither, thermalFit, thermalBrightness, thermalContrast, thermalThreshold]) input.addEventListener("input", () => {
+  thermalThresholdValue.value = thermalThreshold.value;
+  thermalBrightnessValue.value = `${thermalBrightness.value}%`;
+  thermalContrastValue.value = `${thermalContrast.value}%`;
+  try { renderThermalPreview(); } catch (error) { thermalMessage(error instanceof Error ? error.message : String(error), true); }
+});
+thermalFit.addEventListener("change", () => {
+  if (thermalFit.checked) thermalPan = { x: 0, y: 0 };
+  thermalCanvas.classList.toggle("pan-enabled", !thermalFit.checked);
+  renderThermalPreview();
+});
+thermalCanvas.addEventListener("pointerdown", (event) => {
+  if (thermalFit.checked || !event.shiftKey || !bitmap) return;
+  event.preventDefault();
+  thermalPanDrag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, panX: thermalPan.x, panY: thermalPan.y };
+  thermalCanvas.setPointerCapture(event.pointerId);
+  thermalCanvas.classList.add("panning");
+});
+thermalCanvas.addEventListener("pointermove", (event) => {
+  if (!thermalPanDrag || thermalPanDrag.pointerId !== event.pointerId) return;
+  const rect = thermalCanvas.getBoundingClientRect();
+  thermalPan.x = thermalPanDrag.panX + (event.clientX - thermalPanDrag.x) * thermalCanvas.width / rect.width;
+  thermalPan.y = thermalPanDrag.panY + (event.clientY - thermalPanDrag.y) * thermalCanvas.height / rect.height;
+  renderThermalPreview();
+});
+const finishThermalPan = (event: PointerEvent) => {
+  if (!thermalPanDrag || thermalPanDrag.pointerId !== event.pointerId) return;
+  thermalPanDrag = undefined;
+  thermalCanvas.classList.remove("panning");
+};
+thermalCanvas.addEventListener("pointerup", finishThermalPan);
+thermalCanvas.addEventListener("pointercancel", finishThermalPan);
+document.querySelector<HTMLInputElement>("#thermal-file")!.addEventListener("change", async (event) => {
+  const file = (event.currentTarget as HTMLInputElement).files?.[0]; if (!file) return;
+  selectedFile = file; fileInput.value = "";
+  try { await refreshImage(true); renderThermalPreview(); } catch (error) { thermalMessage(error instanceof Error ? error.message : String(error), true); }
+});
+for (const eventName of ["dragenter", "dragover"]) thermalDropZone.addEventListener(eventName, (event) => {
+  event.preventDefault();
+  if (!busy) thermalDropZone.classList.add("dragging");
+});
+for (const eventName of ["dragleave", "drop"]) thermalDropZone.addEventListener(eventName, (event) => {
+  event.preventDefault();
+  thermalDropZone.classList.remove("dragging");
+});
+thermalDropZone.addEventListener("drop", (event) => {
+  if (busy) return;
+  const file = (event as DragEvent).dataTransfer?.files[0];
+  if (!file) return;
+  if (!file.type.startsWith("image/")) { thermalMessage("Il file trascinato non è un’immagine supportata.", true); return; }
+  selectedFile = file;
+  void refreshImage(true).catch((error) => thermalMessage(error instanceof Error ? error.message : String(error), true));
+});
+thermalConnect.addEventListener("click", async () => {
+  thermalConnect.disabled = true;
+  try {
+    if (thermalPrinter.connected) { await thermalPrinter.disconnect(); thermalConnect.textContent = "Collega stampante"; document.querySelector("#thermal-dot")!.classList.remove("online"); document.querySelector("#thermal-connection-label")!.textContent = "Stampante non collegata"; thermalDensity.disabled = thermalCut.disabled = thermalWidth.disabled = false; thermalMessage("Stampante disconnessa."); }
+    else { thermalMessage("Seleziona la stampante nel dialogo del browser…"); const name = await thermalPrinter.connect(thermalTransport.value as ThermalTransport, 9600, thermalBleProtocol.value as "cat-printer" | "escpos"); thermalConnect.textContent = "Disconnetti"; document.querySelector("#thermal-dot")!.classList.add("online"); document.querySelector("#thermal-connection-label")!.textContent = name; thermalDensity.disabled = thermalCut.disabled = thermalPrinter.catProtocol; thermalWidth.disabled = thermalPrinter.catProtocol; thermalMessage(thermalPrinter.catProtocol ? `Collegata: ${name} · ${thermalBleProtocol.selectedOptions[0].text} · intensità ${thermalEnergy.value}/5` : `Collegata: ${name}`); }
+  } catch (error) { thermalMessage(error instanceof Error ? error.message : String(error), true); }
+  finally { thermalConnect.disabled = false; renderThermalPreview(); }
+});
+thermalPrint.addEventListener("click", async () => {
+  if (!thermalPrinter.connected || !bitmap) return;
+  thermalPrint.disabled = true; thermalMessage("Invio bitmap raster alla stampante…"); thermalLog.textContent = "";
+  try { renderThermalPreview(); if (thermalPrinter.catProtocol && bitmap) renderThermal(bitmap, thermalCanvas, 384, thermalFit.checked, thermalDither.value as DitherMode, Number(thermalThreshold.value), { brightness: Number(thermalBrightness.value) / 100, contrast: Number(thermalContrast.value) / 100, panX: thermalPan.x, panY: thermalPan.y }); const bytes = thermalPrinter.catProtocol ? 384 * thermalCanvas.height / 8 : encodeEscPosRaster(thermalCanvas, Number(thermalDensity.value), thermalCut.checked).length; await thermalPrinter.writeCanvas(thermalCanvas, Number(thermalDensity.value), thermalCut.checked, Number(thermalEnergy.value), thermalLsb.checked); thermalLogLine(`${thermalPrinter.catProtocol ? `Cat/iPrint BLE · intensità ${thermalEnergy.value}/5 · LSB-first ${thermalLsb.checked ? "on" : "off"}` : "ESC/POS raster"} · ${bytes} byte · ${thermalPrinter.name}`); thermalMessage("Stampa inviata. Attendi l’avanzamento della carta."); }
+  catch (error) { thermalMessage(error instanceof Error ? error.message : String(error), true); thermalLogLine(`Errore: ${thermalStatus.textContent}`); }
+  finally { thermalPrint.disabled = !thermalPrinter.connected; }
+});
 
 const log = (line: string) => {
   logElement.textContent += `${new Date().toLocaleTimeString()} ${line}\n`;
@@ -142,6 +304,7 @@ async function refreshImage(reload = false) {
   jpeg = await encodeJpeg(canvas);
   empty.hidden = true;
   canvas.hidden = false;
+  renderThermalPreview();
   setStatus(`Immagine pronta · ${(jpeg.length / 1024).toFixed(0)} KiB · JPEG sRGB${awbInput.checked ? " · AWB" : ""}`);
   updatePrintButton();
 }
