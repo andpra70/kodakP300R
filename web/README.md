@@ -46,6 +46,9 @@ vengono riconosciute e usano il loro protocollo bitmap; le altre stampanti devon
 esporre ESC/POS sul servizio BLE selezionato. Selezione e permessi avvengono
 sempre nel browser. WebUSB e Web Bluetooth richiedono Chrome/Edge/Brave e
 localhost o HTTPS.
+L'avanzamento automatico dopo la stampa è opzionale e disattivato inizialmente;
+se attivato, il numero di righe (0–8) viene salvato con le impostazioni. Il
+pulsante manuale **Avanza carta una riga** avanza soltanto quando viene premuto.
 
 ## Docker e pubblicazione
 

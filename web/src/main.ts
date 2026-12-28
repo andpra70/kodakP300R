@@ -58,10 +58,13 @@ document.querySelector<HTMLDivElement>("#app")!.innerHTML = `
       <label>Contrasto <output id="thermal-contrast-value">100%</output><input id="thermal-contrast" type="range" min="50" max="150" value="100" /></label>
       <label>Soglia nero <output id="thermal-threshold-value">175</output><input id="thermal-threshold" type="range" min="64" max="224" value="175" /></label>
       <label>Densità ESC/POS<select id="thermal-density"><option value="0">Normale</option><option value="1">Doppia larghezza</option><option value="2">Doppia altezza</option><option value="3">Doppia</option></select></label>
+      <label class="switch"><input id="thermal-auto-feed" type="checkbox" /><span></span><div><strong>Avanza dopo la stampa</strong><small>Opzionale: nessun avanzamento automatico se disattivato</small></div></label>
+      <div id="thermal-feed-settings"><label>Righe dopo stampa <output id="thermal-feed-value">3</output><input id="thermal-feed" type="number" min="0" max="8" step="1" value="3" /></label></div>
       <label class="switch"><input id="thermal-cut" type="checkbox" checked /><span></span><div><strong>Taglia carta</strong><small>Invia il comando taglio dopo l’immagine</small></div></label>
       <div class="connection"><span id="thermal-dot"></span><div><strong id="thermal-connection-label">Stampante non collegata</strong><small id="thermal-device-note">Web Bluetooth, WebUSB o Web Serial</small></div></div>
       <button id="thermal-connect" class="secondary" type="button">Collega stampante</button>
       <button id="thermal-print" class="primary" type="button" disabled>Stampa immagine</button>
+      <button id="thermal-feed" class="secondary" type="button" disabled>Avanza carta</button>
       <p id="thermal-status" role="status">Seleziona un’immagine e collega la stampante termica.</p>
       <details><summary>Log stampa termica</summary><pre id="thermal-log"></pre></details>
     </div>
@@ -122,8 +125,13 @@ const thermalThreshold = document.querySelector<HTMLInputElement>("#thermal-thre
 const thermalThresholdValue = document.querySelector<HTMLOutputElement>("#thermal-threshold-value")!;
 const thermalDensity = document.querySelector<HTMLSelectElement>("#thermal-density")!;
 const thermalCut = document.querySelector<HTMLInputElement>("#thermal-cut")!;
+const thermalFeed = document.querySelector<HTMLInputElement>("#thermal-feed")!;
+const thermalFeedValue = document.querySelector<HTMLOutputElement>("#thermal-feed-value")!;
+const thermalAutoFeed = document.querySelector<HTMLInputElement>("#thermal-auto-feed")!;
+const thermalFeedSettings = document.querySelector<HTMLDivElement>("#thermal-feed-settings")!;
 const thermalConnect = document.querySelector<HTMLButtonElement>("#thermal-connect")!;
 const thermalPrint = document.querySelector<HTMLButtonElement>("#thermal-print")!;
+const thermalFeedButton = document.querySelector<HTMLButtonElement>("#thermal-feed")!;
 const thermalStatus = document.querySelector<HTMLParagraphElement>("#thermal-status")!;
 const thermalLog = document.querySelector<HTMLPreElement>("#thermal-log")!;
 const thermalSize = document.querySelector<HTMLParagraphElement>("#thermal-size")!;
@@ -136,9 +144,13 @@ const savedThermalSettings = (() => {
 if (savedThermalSettings.protocol === "escpos") thermalBleProtocol.value = "escpos";
 if ([1,2,3,4,5].includes(savedThermalSettings.energy)) thermalEnergy.value = String(savedThermalSettings.energy);
 if (typeof savedThermalSettings.lsbFirst === "boolean") thermalLsb.checked = savedThermalSettings.lsbFirst;
+if (Number.isInteger(savedThermalSettings.feedLines)) thermalFeed.value = String(Math.max(0, Math.min(8, savedThermalSettings.feedLines)));
+thermalAutoFeed.checked = savedThermalSettings.autoFeed === true;
+thermalFeedSettings.hidden = !thermalAutoFeed.checked;
 thermalEnergyValue.value = `${thermalEnergy.value}/5`;
+thermalFeedValue.value = thermalFeed.value;
 function saveThermalSettings() {
-  localStorage.setItem("kodak2_thermal_printer_cfg_v1", JSON.stringify({ protocol: thermalBleProtocol.value, energy: Number(thermalEnergy.value), lsbFirst: thermalLsb.checked }));
+  localStorage.setItem("kodak2_thermal_printer_cfg_v1", JSON.stringify({ protocol: thermalBleProtocol.value, energy: Number(thermalEnergy.value), lsbFirst: thermalLsb.checked, feedLines: Number(thermalFeed.value), autoFeed: thermalAutoFeed.checked }));
 }
 thermalTransport.addEventListener("change", () => {
   const isBle = thermalTransport.value === "webbluetooth";
@@ -149,6 +161,13 @@ thermalTransport.dispatchEvent(new Event("change"));
 thermalBleProtocol.addEventListener("change", saveThermalSettings);
 thermalEnergy.addEventListener("input", () => { thermalEnergyValue.value = `${thermalEnergy.value}/5`; saveThermalSettings(); });
 thermalLsb.addEventListener("change", saveThermalSettings);
+thermalAutoFeed.addEventListener("change", () => { thermalFeedSettings.hidden = !thermalAutoFeed.checked; saveThermalSettings(); });
+thermalFeed.addEventListener("input", () => {
+  const safeLines = Math.max(0, Math.min(8, Math.round(Number(thermalFeed.value) || 0)));
+  thermalFeed.value = String(safeLines);
+  thermalFeedValue.value = String(safeLines);
+  saveThermalSettings();
+});
 
 document.querySelectorAll<HTMLButtonElement>(".tab").forEach((tab) => tab.addEventListener("click", () => {
   const thermal = tab.dataset.tab === "thermal";
@@ -226,15 +245,22 @@ thermalDropZone.addEventListener("drop", (event) => {
 thermalConnect.addEventListener("click", async () => {
   thermalConnect.disabled = true;
   try {
-    if (thermalPrinter.connected) { await thermalPrinter.disconnect(); thermalConnect.textContent = "Collega stampante"; document.querySelector("#thermal-dot")!.classList.remove("online"); document.querySelector("#thermal-connection-label")!.textContent = "Stampante non collegata"; thermalDensity.disabled = thermalCut.disabled = thermalWidth.disabled = false; thermalMessage("Stampante disconnessa."); }
-    else { thermalMessage("Seleziona la stampante nel dialogo del browser…"); const name = await thermalPrinter.connect(thermalTransport.value as ThermalTransport, 9600, thermalBleProtocol.value as "cat-printer" | "escpos"); thermalConnect.textContent = "Disconnetti"; document.querySelector("#thermal-dot")!.classList.add("online"); document.querySelector("#thermal-connection-label")!.textContent = name; thermalDensity.disabled = thermalCut.disabled = thermalPrinter.catProtocol; thermalWidth.disabled = thermalPrinter.catProtocol; thermalMessage(thermalPrinter.catProtocol ? `Collegata: ${name} · ${thermalBleProtocol.selectedOptions[0].text} · intensità ${thermalEnergy.value}/5` : `Collegata: ${name}`); }
+    if (thermalPrinter.connected) { await thermalPrinter.disconnect(); thermalConnect.textContent = "Collega stampante"; document.querySelector("#thermal-dot")!.classList.remove("online"); document.querySelector("#thermal-connection-label")!.textContent = "Stampante non collegata"; thermalDensity.disabled = thermalCut.disabled = thermalWidth.disabled = false; thermalFeedButton.disabled = true; thermalMessage("Stampante disconnessa."); }
+    else { thermalMessage("Seleziona la stampante nel dialogo del browser…"); const name = await thermalPrinter.connect(thermalTransport.value as ThermalTransport, 9600, thermalBleProtocol.value as "cat-printer" | "escpos"); thermalConnect.textContent = "Disconnetti"; document.querySelector("#thermal-dot")!.classList.add("online"); document.querySelector("#thermal-connection-label")!.textContent = name; thermalDensity.disabled = thermalCut.disabled = thermalPrinter.catProtocol; thermalWidth.disabled = thermalPrinter.catProtocol; thermalFeedButton.disabled = false; thermalMessage(thermalPrinter.catProtocol ? `Collegata: ${name} · mini tascabile/iPrint · intensità ${thermalEnergy.value}/5` : `Collegata: ${name} · ESC/POS`); }
   } catch (error) { thermalMessage(error instanceof Error ? error.message : String(error), true); }
   finally { thermalConnect.disabled = false; renderThermalPreview(); }
+});
+thermalFeedButton.addEventListener("click", async () => {
+  if (!thermalPrinter.connected) return;
+  thermalFeedButton.disabled = true;
+  try { await thermalPrinter.feedPaperOneLine(); thermalMessage("Carta avanzata di una riga."); thermalLogLine("Avanzamento manuale · 1 riga"); }
+  catch (error) { thermalMessage(error instanceof Error ? error.message : String(error), true); }
+  finally { thermalFeedButton.disabled = !thermalPrinter.connected; }
 });
 thermalPrint.addEventListener("click", async () => {
   if (!thermalPrinter.connected || !bitmap) return;
   thermalPrint.disabled = true; thermalMessage("Invio bitmap raster alla stampante…"); thermalLog.textContent = "";
-  try { renderThermalPreview(); if (thermalPrinter.catProtocol && bitmap) renderThermal(bitmap, thermalCanvas, 384, thermalFit.checked, thermalDither.value as DitherMode, Number(thermalThreshold.value), { brightness: Number(thermalBrightness.value) / 100, contrast: Number(thermalContrast.value) / 100, panX: thermalPan.x, panY: thermalPan.y }); const bytes = thermalPrinter.catProtocol ? 384 * thermalCanvas.height / 8 : encodeEscPosRaster(thermalCanvas, Number(thermalDensity.value), thermalCut.checked).length; await thermalPrinter.writeCanvas(thermalCanvas, Number(thermalDensity.value), thermalCut.checked, Number(thermalEnergy.value), thermalLsb.checked); thermalLogLine(`${thermalPrinter.catProtocol ? `Cat/iPrint BLE · intensità ${thermalEnergy.value}/5 · LSB-first ${thermalLsb.checked ? "on" : "off"}` : "ESC/POS raster"} · ${bytes} byte · ${thermalPrinter.name}`); thermalMessage("Stampa inviata. Attendi l’avanzamento della carta."); }
+  try { renderThermalPreview(); if (thermalPrinter.catProtocol && bitmap) renderThermal(bitmap, thermalCanvas, 384, thermalFit.checked, thermalDither.value as DitherMode, Number(thermalThreshold.value), { brightness: Number(thermalBrightness.value) / 100, contrast: Number(thermalContrast.value) / 100, panX: thermalPan.x, panY: thermalPan.y }); const feedLines = thermalAutoFeed.checked ? Number(thermalFeed.value) : 0; const bytes = thermalPrinter.catProtocol ? 384 * thermalCanvas.height / 8 : encodeEscPosRaster(thermalCanvas, Number(thermalDensity.value), thermalCut.checked, feedLines).length; await thermalPrinter.writeCanvas(thermalCanvas, Number(thermalDensity.value), thermalCut.checked, Number(thermalEnergy.value), thermalLsb.checked, feedLines); thermalLogLine(`${thermalPrinter.catProtocol ? `Cat/iPrint BLE · intensità ${thermalEnergy.value}/5 · LSB-first ${thermalLsb.checked ? "on" : "off"}` : "ESC/POS raster"} · avanzamento automatico ${feedLines} righe · ${bytes} byte · ${thermalPrinter.name}`); thermalMessage("Stampa inviata. Attendi l’avanzamento della carta."); }
   catch (error) { thermalMessage(error instanceof Error ? error.message : String(error), true); thermalLogLine(`Errore: ${thermalStatus.textContent}`); }
   finally { thermalPrint.disabled = !thermalPrinter.connected; }
 });

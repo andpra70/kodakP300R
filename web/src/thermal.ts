@@ -64,14 +64,16 @@ export function renderThermal(bitmap: ImageBitmap, canvas: HTMLCanvasElement, wi
   context.putImageData(image, 0, 0);
 }
 
-export function encodeEscPosRaster(canvas: HTMLCanvasElement, density: number, cut: boolean): Uint8Array {
+export function encodeEscPosRaster(canvas: HTMLCanvasElement, density: number, cut: boolean, feedLines = 3): Uint8Array {
   const context = canvas.getContext("2d"); if (!context) throw new Error("Canvas 2D non disponibile");
   const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
   const rowBytes = Math.ceil(canvas.width / 8), out: number[] = [0x1b,0x40,0x1d,0x76,0x30,density, rowBytes & 255,rowBytes >> 8,canvas.height & 255,canvas.height >> 8];
   for (let y = 0; y < canvas.height; y++) for (let bx = 0; bx < rowBytes; bx++) {
     let byte = 0; for (let bit = 0; bit < 8; bit++) { const x = bx * 8 + bit; if (x < canvas.width && data[(y * canvas.width + x) * 4] < 128) byte |= 0x80 >> bit; } out.push(byte);
   }
-  out.push(0x0a,0x0a,0x0a); if (cut) out.push(0x1d,0x56,0x01); return new Uint8Array(out);
+  const safeFeedLines = Math.max(0, Math.min(255, Math.round(feedLines)));
+  if (safeFeedLines > 0) out.push(0x1b,0x64,safeFeedLines); // ESC d n: feed n lines
+  if (cut) out.push(0x1d,0x56,0x01); return new Uint8Array(out);
 }
 
 export class ThermalPrinter {
@@ -100,30 +102,68 @@ export class ThermalPrinter {
       if (!device.gatt) throw new Error("Dispositivo senza GATT"); const server = await device.gatt.connect(); let characteristic: BleChar | undefined;
       const genericServices = ["000018f0-0000-1000-8000-00805f9b34fb","e7810a71-73ae-499d-8c15-faa9aef0c3f2","49535343-fe7d-4ae5-8fa9-9fafd205e455","0000ffe0-0000-1000-8000-00805f9b34fb","0000ff00-0000-1000-8000-00805f9b34fb"];
       const serviceOrder = preferredProtocol === "cat-printer" ? [catService, ...genericServices] : [...genericServices, catService];
-      for (const id of serviceOrder) { try { const svc = await server.getPrimaryService(id); characteristic = id === catService ? await svc.getCharacteristic("0000ae01-0000-1000-8000-00805f9b34fb") : (await svc.getCharacteristics()).find((c) => c.properties.write || c.properties.writeWithoutResponse); if (characteristic) { this.catProtocol = id === catService; break; } } catch { /* Prova il servizio successivo. */ } }
+      for (const id of serviceOrder) { try { const svc = await server.getPrimaryService(id); characteristic = id === catService ? await svc.getCharacteristic("0000ae01-0000-1000-8000-00805f9b34fb") : (await svc.getCharacteristics()).find((c) => c.properties.write || c.properties.writeWithoutResponse); if (characteristic) { this.catProtocol = id === catService || preferredProtocol === "cat-printer"; break; } } catch { /* Prova il servizio successivo. */ } }
       if (!characteristic) { server.disconnect(); throw new Error("Nessun servizio BLE scrivibile ESC/POS trovato"); } this.ble = { device, server, characteristic }; this.name = device.name || "Stampante BLE";
     }
     this.connected = true; return this.name;
   }
   async disconnect(): Promise<void> { try { if (this.usb?.device.opened) await this.usb.device.close(); if (this.serial) await this.serial.close(); this.ble?.server.disconnect(); } finally { this.usb = undefined; this.serial = undefined; this.ble = undefined; this.connected = false; this.catProtocol = false; this.name = ""; } }
-  async writeCanvas(canvas: HTMLCanvasElement, density: number, cut: boolean, energy: number, lsbFirst: boolean): Promise<void> {
-    if (!this.catProtocol || !this.ble) { await this.write(encodeEscPosRaster(canvas, density, cut)); return; }
+  async writeCanvas(canvas: HTMLCanvasElement, density: number, cut: boolean, energy: number, lsbFirst: boolean, feedLines: number): Promise<void> {
+    if (!this.catProtocol || !this.ble) { await this.write(encodeEscPosRaster(canvas, density, cut, feedLines)); return; }
     const context = canvas.getContext("2d"); if (!context) throw new Error("Canvas 2D non disponibile");
     const width = 384, height = canvas.height, data = context.getImageData(0, 0, width, height).data;
     const energyValue = [0x4000,0x6800,0x9000,0xc000,0xffff][Math.max(1, Math.min(5, Math.round(energy))) - 1];
-    const packets: Uint8Array[] = [catPacket(0xa4, [0x33]), catPacket(0xaf, [energyValue & 255, energyValue >> 8]), catPacket(0xbe, [0x00])];
-    // Keep the Parking Cat Printer threshold and bit order: dark pixels are
-    // represented by 1, least-significant bit first, below grayscale 175.
-    for (let y = 0; y < height; y++) { const row = new Uint8Array(width / 8); for (let x = 0; x < width; x++) if (data[(y * width + x) * 4] < 175) row[x >> 3] |= lsbFirst ? 1 << (x & 7) : 1 << (7 - (x & 7)); packets.push(catPacket(0xa2, row)); }
-    packets.push(catPacket(0xa1, [100,0])); const total = packets.reduce((sum, packet) => sum + packet.length, 0); const bytes = new Uint8Array(total); let offset = 0;
-    for (const packet of packets) { bytes.set(packet, offset); offset += packet.length; }
     const char = this.ble.characteristic;
-    for (let i = 0; i < bytes.length; i += 120) { const chunk = bytes.slice(i, i + 120); if (char.properties.writeWithoutResponse && char.writeValueWithoutResponse) await char.writeValueWithoutResponse(chunk.buffer as ArrayBuffer); else await char.writeValue(chunk.buffer as ArrayBuffer); await new Promise((resolve) => setTimeout(resolve, 12)); }
+    const sendPacket = async (packet: Uint8Array, acknowledged: boolean) => {
+      const buffer = packet.buffer as ArrayBuffer;
+      if (acknowledged && char.properties.write) await char.writeValue(buffer);
+      else if (char.properties.writeWithoutResponse && char.writeValueWithoutResponse) await char.writeValueWithoutResponse(buffer);
+      else await char.writeValue(buffer);
+    };
+    const wait = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+    const longJob = height >= 400;
+    const acknowledgedWrites = longJob && char.properties.write;
+    const rowDelayMs = height >= 1200 ? 30 : height >= 400 ? 20 : 12;
+
+    // Send setup separately, then preserve one complete Cat frame per BLE
+    // write. Splitting a row frame across writes can overrun small printer RX
+    // buffers on long image jobs.
+    const setupPackets = [catPacket(0xa4, [0x33]), catPacket(0xaf, [energyValue & 255, energyValue >> 8]), catPacket(0xbe, [0x00])];
+    for (const packet of setupPackets) { await sendPacket(packet, Boolean(acknowledgedWrites)); await wait(12); }
+    // Keep the Parking Cat Printer threshold and selected bit order.
+    for (let y = 0; y < height; y++) {
+      const row = new Uint8Array(width / 8);
+      for (let x = 0; x < width; x++) if (data[(y * width + x) * 4] < 175) row[x >> 3] |= lsbFirst ? 1 << (x & 7) : 1 << (7 - (x & 7));
+      await sendPacket(catPacket(0xa2, row), Boolean(acknowledgedWrites));
+      await wait(rowDelayMs);
+      if ((y + 1) % 64 === 0) await wait(50);
+    }
+    const safeFeedLines = Math.max(0, Math.min(8, Math.round(feedLines)));
+    if (safeFeedLines > 0) {
+      const feedSteps = Math.max(40, Math.min(240, 35 + safeFeedLines * 24));
+      await wait(250);
+      await sendPacket(catPacket(0xa1, [feedSteps,0]), Boolean(acknowledgedWrites));
+    }
+  }
+  async feedPaperOneLine(): Promise<void> {
+    if (this.catProtocol && this.ble) {
+      // Match Parking's manual feed calibration with its default 3 lines.
+      const packet = catPacket(0xa1, [112, 0]); // max(40, 40 + 3 × 24)
+      const char = this.ble.characteristic;
+      for (let offset = 0; offset < packet.length; offset += 120) {
+        const chunk = packet.slice(offset, offset + 120);
+        if (char.properties.writeWithoutResponse && char.writeValueWithoutResponse) await char.writeValueWithoutResponse(chunk.buffer as ArrayBuffer);
+        else await char.writeValue(chunk.buffer as ArrayBuffer);
+        await new Promise((resolve) => setTimeout(resolve, 12));
+      }
+      return;
+    }
+    await this.write(new Uint8Array([0x1b, 0x64, 1])); // ESC d 1
   }
   async write(bytes: Uint8Array): Promise<void> {
     if (this.usb) { for (let i = 0; i < bytes.length; i += 512) { const chunk = bytes.slice(i, i + 512); await this.usb.device.transferOut(this.usb.endpoint, chunk.buffer as ArrayBuffer); } return; }
     if (this.serial?.writable) { const writer = this.serial.writable.getWriter(); try { await writer.write(bytes); } finally { writer.releaseLock(); } return; }
-    if (this.ble) { const char = this.ble.characteristic; for (let i = 0; i < bytes.length; i += 160) { const chunk = bytes.slice(i, i + 160); if (char.properties.writeWithoutResponse && char.writeValueWithoutResponse) await char.writeValueWithoutResponse(chunk.buffer as ArrayBuffer); else await char.writeValue(chunk.buffer as ArrayBuffer); await new Promise((resolve) => setTimeout(resolve, 8)); } return; }
+    if (this.ble) { const char = this.ble.characteristic; for (let i = 0; i < bytes.length; i += 120) { const chunk = bytes.slice(i, i + 120); if (char.properties.writeWithoutResponse && char.writeValueWithoutResponse) await char.writeValueWithoutResponse(chunk.buffer as ArrayBuffer); else await char.writeValue(chunk.buffer as ArrayBuffer); await new Promise((resolve) => setTimeout(resolve, 12)); } return; }
     throw new Error("Collega prima una stampante");
   }
 }

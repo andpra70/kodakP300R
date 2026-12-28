@@ -71,6 +71,7 @@ footer { text-align:center; color:#8a8479; font-size:11px; letter-spacing:.08em;
 .thermal-controls { padding:30px; display:flex; flex-direction:column; gap:16px; border-left:1px solid #d9d2c5; }
 .thermal-ble-settings { display:grid; grid-template-columns:1fr 1fr; align-items:center; gap:14px; padding:14px; border:1px solid #d8d0c4; background:#fffaf2; }
 .thermal-ble-settings[hidden] { display:none; }
+#thermal-feed-settings[hidden] { display:none; }
 #thermal-ble-protocol-row[hidden] { display:none; }
 .thermal-ble-settings > label:first-child { display:grid; grid-template-columns:1fr auto; align-items:center; gap:8px; }
 .thermal-ble-settings > label:first-child input { grid-column:1 / -1; width:100%; accent-color:#d84335; }
